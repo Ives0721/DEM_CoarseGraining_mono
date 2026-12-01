@@ -80,7 +80,7 @@ If a single point is passed, the outputs are `float`, `(3,)`, and `(3, 3)` respe
 import bz2
 import pickle
 import numpy as np
-from DEM_CG_mono_legacy_numpy import CG_mono_3D
+from DEM_CG_mono import CG_mono_3D
 
 # Load DEM data.  The example file is distributed with this repository.
 with bz2.BZ2File("[Silo_0100]W5_H150_L30_D10_d1.bz2.pkl", "rb") as f:
