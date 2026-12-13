@@ -12,7 +12,9 @@ Here we also left a simple test file `test_DEM_CG.py`, it reads a raw file of DE
 
 > [!NOTE]  
 > The corase-graining code has been used in my article:  
+> 
 > > Huang, Y., Yang, G., Jing, L. & Yao, Q. **Role of boundary slip in silo discharge: Insights from lattice boltzmann modeling of dense granular flows**. _Phys. Rev._ E 114, 065406 (2026). DOI: 10.1103/kxvj-448k  
+> 
 > The full text is also available at [here](https://ives0721.github.io/LBGrain-SlipSilo-PRE/).
 
 
