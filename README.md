@@ -10,6 +10,12 @@ The derivation of the coarse-graining formulae is documented in [my personal blo
 
 Here we also left a simple test file `test_DEM_CG.py`, it reads a raw file of DEM data (`[Silo_0100]W5_H150_L30_D10_d1.bz2.pkl`) to demonstrate the usage of the package.
 
+> [!NOTE]  
+> The corase-graining code has been used in my article:  
+> > Huang, Y., Yang, G., Jing, L. & Yao, Q. **Role of boundary slip in silo discharge: Insights from lattice boltzmann modeling of dense granular flows**. _Phys. Rev._ E 114, 065406 (2026). DOI: 10.1103/kxvj-448k  
+> The full text is also available at [here](https://ives0721.github.io/LBGrain-SlipSilo-PRE/).
+
+
 ## Requirements
 
 - Python 3.10 or newer 
