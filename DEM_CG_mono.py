@@ -219,67 +219,24 @@ def _distance_dR_xyz(Rx: float, Ry: float, Rz: float,
     dR: tuple[float, float, float]
         Distance vector ``(dx, dy, dz)``.
     """
-    dx = rix - Rx
-    dy = riy - Ry
-    dz = riz - Rz
-
-    # Keep the same boundary-selection and tie-breaking logic as the
-    # original implementation.  The sign of the minimum-image vector matters
-    # for the contact integral, even though it does not matter for the
-    # symmetric Gaussian density/momentum sums.
+    # Return the nearest periodic image of R - r_i.  Using an explicit modulo 
+    # operation (instead of comparing distances to the two box faces) works 
+    # for points outside the reference cell as well, and does not depend on R 
+    # and r_i having been placed on a particular side.
+    dx = Rx - rix
+    dy = Ry - riy
+    dz = Rz - riz
     if has_periodic:
         if is_periodic[0]:
-            r_2L = abs(rix - lims[0, 0])
-            r_2R = abs(rix - lims[0, 1])
-            R_2L = abs(Rx - lims[0, 0])
-            R_2R = abs(Rx - lims[0, 1])
-            r_near_left = r_2L < r_2R
-            R_near_left = R_2L < R_2R
-            r2R = abs(dx)
-            if R_near_left and (not r_near_left):
-                tmp = r_2R + R_2L
-                if tmp < r2R:
-                    dx = -tmp
-            elif (not R_near_left) and r_near_left:
-                tmp = r_2L + R_2R
-                if tmp < r2R:
-                    dx = tmp
-
+            length = lims[0, 1] - lims[0, 0]
+            dx -= length * math.floor(dx / length + 0.5)
         if is_periodic[1]:
-            r_2L = abs(riy - lims[1, 0])
-            r_2R = abs(riy - lims[1, 1])
-            R_2L = abs(Ry - lims[1, 0])
-            R_2R = abs(Ry - lims[1, 1])
-            r_near_left = r_2L < r_2R
-            R_near_left = R_2L < R_2R
-            r2R = abs(dy)
-            if R_near_left and (not r_near_left):
-                tmp = r_2R + R_2L
-                if tmp < r2R:
-                    dy = -tmp
-            elif (not R_near_left) and r_near_left:
-                tmp = r_2L + R_2R
-                if tmp < r2R:
-                    dy = tmp
-
+            length = lims[1, 1] - lims[1, 0]
+            dy -= length * math.floor(dy / length + 0.5)
         if is_periodic[2]:
-            r_2L = abs(riz - lims[2, 0])
-            r_2R = abs(riz - lims[2, 1])
-            R_2L = abs(Rz - lims[2, 0])
-            R_2R = abs(Rz - lims[2, 1])
-            r_near_left = r_2L < r_2R
-            R_near_left = R_2L < R_2R
-            r2R = abs(dz)
-            if R_near_left and (not r_near_left):
-                tmp = r_2R + R_2L
-                if tmp < r2R:
-                    dz = -tmp
-            elif (not R_near_left) and r_near_left:
-                tmp = r_2L + R_2R
-                if tmp < r2R:
-                    dz = tmp
-
-    return -dx, -dy, -dz
+            length = lims[2, 1] - lims[2, 0]
+            dz -= length * math.floor(dz / length + 0.5)
+    return dx, dy, dz
 
 
 @nb.njit(inline="always")
@@ -329,6 +286,72 @@ def _contact_weight(dRx: float, dRy: float, dRz: float,
     return total * h / 3.0
 
 
+@nb.njit(inline="always")
+def _max_image_shift(radius: float, length: float) -> int:
+    """Return a safe integer bound for periodic images inside ``radius``.
+
+    The base displacement returned by :func:`_distance_dR_xyz` is already
+    wrapped to ``[-length/2, length/2)``.  Consequently, image shifts
+    outside ``[-K, K]`` are farther away than ``radius`` and cannot
+    contribute to a compactly supported kernel.
+    """
+    return int(math.floor(radius / length + 0.5))
+
+
+@nb.njit(inline="always")
+def _periodic_gaussian_weight(dRx: float, dRy: float, dRz: float,
+                              w: float, V_w: float,
+                              kx: int, ky: int, kz: int,
+                              Lx: float, Ly: float, Lz: float) -> float:
+    """Sum the Gaussian weights of all periodic images of one particle."""
+    c = 3.0 * w
+    c_2 = c * c
+    inv_two_w2 = 0.5 / (w * w)
+    inv_V_w = 1.0 / V_w
+    total = 0.0
+
+    # Here, `x,y,z` are shifted for periodicity.
+    # If x direction is periodic, then `kx=1`. So `mx=[-1,0,1]`.
+    # Otherwise, `kx=0` and `mx=[0]`.
+    for mx in range(-kx, kx + 1):
+        x = dRx + mx * Lx
+        for my in range(-ky, ky + 1):
+            y = dRy + my * Ly
+            for mz in range(-kz, kz + 1):
+                z = dRz + mz * Lz
+                r_2 = x * x + y * y + z * z
+                if r_2 < c_2:
+                    total += math.exp(-r_2 * inv_two_w2) * inv_V_w
+
+    return total
+
+
+@nb.njit(inline="always")
+def _periodic_contact_weight(dRx: float, dRy: float, dRz: float,
+                             lx: float, ly: float, lz: float,
+                             w: float, V_w: float, reach: float,
+                             kx: int, ky: int, kz: int,
+                             Lx: float, Ly: float, Lz: float) -> float:
+    """Sum a contact's integrated weights over all periodic images."""
+    reach_2 = reach * reach
+    total = 0.0
+
+    # Here, `x,y,z` are shifted for periodicity.
+    # [The same way in `_periodic_gaussian_weight(...)`]
+    for mx in range(-kx, kx + 1):
+        x = dRx + mx * Lx
+        for my in range(-ky, ky + 1):
+            y = dRy + my * Ly
+            for mz in range(-kz, kz + 1):
+                z = dRz + mz * Lz
+                if x * x + y * y + z * z < reach_2:
+                    total += _contact_weight(
+                        x, y, z, lx, ly, lz, w, V_w
+                    )
+
+    return total
+
+
 @nb.njit(parallel=True, cache=_USE_NUMBA_CACHE)
 def _compute_cg_batch(points: npt.NDArray[np.double],
                       pos: npt.NDArray[np.double],
@@ -344,8 +367,7 @@ def _compute_cg_batch(points: npt.NDArray[np.double],
                       has_periodic: bool,
                       is_periodic: npt.NDArray[np.bool_],
                       w: float,
-                      V_w: float,
-                      search_width: float):
+                      V_w: float):
     r"""Compiled batch kernel written in numba.
 
     Each outer iteration handles one coarse-graining point.  Since every
@@ -395,9 +417,62 @@ def _compute_cg_batch(points: npt.NDArray[np.double],
 
     c = 3.0 * w
     c_2 = c * c
-    inv_two_w2 = 0.5 / (w * w)
-    inv_V_w = 1.0 / V_w
-    search_2 = search_width * search_width
+
+    # Length of bounding box
+    Lx = lims[0, 1] - lims[0, 0]
+    Ly = lims[1, 1] - lims[1, 0]
+    Lz = lims[2, 1] - lims[2, 0]
+
+    # Image bounds for the particle kernel. The base displacement returned
+    # by _distance_dR_xyz is already in the nearest-image cell.
+    if is_periodic[0]:
+        kx = _max_image_shift(c, Lx)
+    else:
+        kx = 0
+    if is_periodic[1]:
+        ky = _max_image_shift(c, Ly)
+    else:
+        ky = 0
+    if is_periodic[2]:
+        kz = _max_image_shift(c, Lz)
+    else:
+        kz = 0
+
+    # A contact branch can enter the Gaussian support even when its ball
+    # centre is farther than c from R. The triangle inequality gives the
+    # conservative reach c + |l| for each contact end.
+    max_branch_2 = 0.0
+    for ci in range(n_contacts):
+        l2 = (
+            branch_0[ci, 0] * branch_0[ci, 0]
+            + branch_0[ci, 1] * branch_0[ci, 1]
+            + branch_0[ci, 2] * branch_0[ci, 2]
+        )
+        if l2 > max_branch_2:
+            max_branch_2 = l2
+        l2 = (
+            branch_1[ci, 0] * branch_1[ci, 0]
+            + branch_1[ci, 1] * branch_1[ci, 1]
+            + branch_1[ci, 2] * branch_1[ci, 2]
+        )
+        if l2 > max_branch_2:
+            max_branch_2 = l2
+
+    contact_reach = c + math.sqrt(max_branch_2)
+
+    if is_periodic[0]:
+        ckx = _max_image_shift(contact_reach, Lx)
+    else:
+        ckx = 0
+    if is_periodic[1]:
+        cky = _max_image_shift(contact_reach, Ly)
+    else:
+        cky = 0
+    if is_periodic[2]:
+        ckz = _max_image_shift(contact_reach, Lz)
+    else:
+        ckz = 0
+
 
     for p in nb.prange(n_points):
         # For each coarse-grained point ...
@@ -434,14 +509,18 @@ def _compute_cg_batch(points: npt.NDArray[np.double],
                 lims, has_periodic, is_periodic
             )
 
-            # This is the cheap pre-filter suggested by the search width.
-            if dRx * dRx + dRy * dRy + dRz * dRz >= search_2: continue
-
-            # The Gaussian has compact support |r| < 3w.
+            # The Gaussian has compact support |r| < 3w.  The wrapped
+            # displacement is the nearest image, so no other image can be
+            # closer; skip the image sum when even this one is outside it.
             r_2 = dRx * dRx + dRy * dRy + dRz * dRz
             if r_2 >= c_2: continue
 
-            W_i = math.exp(-r_2 * inv_two_w2) * inv_V_w
+            # Sum over all periodic images inside the Gaussian support.
+            # This is required when a periodic box is narrower than 2*3w.
+            W_i = _periodic_gaussian_weight(
+                dRx, dRy, dRz, w, V_w,
+                kx, ky, kz, Lx, Ly, Lz
+            )
             mW = mass[i] * W_i
 
             vx = vel[i, 0]
@@ -489,6 +568,7 @@ def _compute_cg_batch(points: npt.NDArray[np.double],
         sxy = Mxy - rho * Ux * Uy
         sxz = Mxz - rho * Ux * Uz
         syz = Myz - rho * Uy * Uz
+
         # The kinetic-stress tensor is symmetric.
         syx = sxy
         szx = sxz
@@ -513,12 +593,14 @@ def _compute_cg_batch(points: npt.NDArray[np.double],
                 pos[i1, 0], pos[i1, 1], pos[i1, 2],
                 lims, has_periodic, is_periodic
             )
-            if dRx * dRx + dRy * dRy + dRz * dRz < search_2:
-                lx = branch_0[ci, 0]
-                ly = branch_0[ci, 1]
-                lz = branch_0[ci, 2]
-                W_ij = _contact_weight(
-                    dRx, dRy, dRz, lx, ly, lz, w, V_w
+            lx = branch_0[ci, 0]
+            ly = branch_0[ci, 1]
+            lz = branch_0[ci, 2]
+            reach = c + math.sqrt(lx * lx + ly * ly + lz * lz)
+            if dRx * dRx + dRy * dRy + dRz * dRz < reach * reach:
+                W_ij = _periodic_contact_weight(
+                    dRx, dRy, dRz, lx, ly, lz,
+                    w, V_w, reach, ckx, cky, ckz, Lx, Ly, Lz
                 )
                 if W_ij != 0.0:
                     # sigma_qc += F_i1,i2 (outer) l_i1 * W.
@@ -540,15 +622,19 @@ def _compute_cg_batch(points: npt.NDArray[np.double],
                 pos[i2, 0], pos[i2, 1], pos[i2, 2],
                 lims, has_periodic, is_periodic
             )
-            if dRx * dRx + dRy * dRy + dRz * dRz < search_2:
-                lx = branch_1[ci, 0]
-                ly = branch_1[ci, 1]
-                lz = branch_1[ci, 2]
-                W_ij = _contact_weight(
-                    dRx, dRy, dRz, lx, ly, lz, w, V_w
+            lx = branch_1[ci, 0]
+            ly = branch_1[ci, 1]
+            lz = branch_1[ci, 2]
+            reach = c + math.sqrt(lx * lx + ly * ly + lz * lz)
+            if dRx * dRx + dRy * dRy + dRz * dRz < reach * reach:
+                W_ij = _periodic_contact_weight(
+                    dRx, dRy, dRz, lx, ly, lz,
+                    w, V_w, reach, ckx, cky, ckz, Lx, Ly, Lz
                 )
                 if W_ij != 0.0:
                     # sigma_qc += -F_i1,i2 (outer) l_i2 * W.
+                    # NOTE: Use negative sign because the action of this
+                    # force is reciprocal.
                     sxx += -Fx * lx * W_ij
                     sxy += -Fx * ly * W_ij
                     sxz += -Fx * lz * W_ij
@@ -559,6 +645,7 @@ def _compute_cg_batch(points: npt.NDArray[np.double],
                     szy += -Fz * ly * W_ij
                     szz += -Fz * lz * W_ij
 
+        # Assign final value of stress tensor
         sigma_out[p, 0, 0] = sxx
         sigma_out[p, 0, 1] = sxy
         sigma_out[p, 0, 2] = sxz
@@ -746,8 +833,8 @@ class CG_mono_3D:
         self._lims = np.zeros((3, 2), dtype=np.double)
         self._isPeriodic = np.zeros(3, dtype=np.bool_)
 
-        # Maximum search width.  The Gaussian itself is truncated at 3w;
-        # this value may be enlarged to make the pre-filter conservative.
+        # Legacy search-width coefficient, retained for API compatibility.
+        # Periodic images are enumerated from the exact support radius 3w.
         self._MAX_width = 7.0
         pass
 
@@ -756,7 +843,7 @@ class CG_mono_3D:
                    ylim: Tuple[float, float],
                    zlim: Tuple[float, float],
                    periodic_flag: Tuple[bool, bool, bool]) -> None:
-        """Set the cuboid domain used for periodic minimum-image distances.
+        """Set the cuboid domain used for periodic-image distances.
 
         Parameters
         ---
@@ -764,17 +851,55 @@ class CG_mono_3D:
             ``(min, max)`` bounds of each coordinate.
         periodic_flag: (bool, bool, bool)
             Whether each axis is periodic.
+
+        Notes
+        ---
+        Along a periodic axis the limits must describe exactly one period.
+        The particle coordinates may start anywhere in the periodic
+        direction, but their total extent must fit in that period.  A
+        common configuration error is to pass the half-width of the
+        simulation box; this is rejected instead of silently producing
+        non-periodic density artefacts.
         """
         if self._domain_init is True:
             raise ValueError("Domain have already set.")
 
-        self._lims = np.ascontiguousarray([
+        # NOTE: In the previous version, have actually made a mistake of
+        # forgetting recheck everything. So I add them at this time.
+        periodic = np.ascontiguousarray(periodic_flag, dtype=np.bool_)
+        if periodic.shape != (3,):
+            raise ValueError("`periodic_flag` must contain three values")
+
+        lims = np.ascontiguousarray([
             (min(*xlim), max(*xlim)),
             (min(*ylim), max(*ylim)),
             (min(*zlim), max(*zlim)),
         ], dtype=np.double)
-        self._isPeriodic = np.ascontiguousarray(periodic_flag, dtype=np.bool_)
-        self._hasPeriodic = bool(np.any(self._isPeriodic))
+
+        # Check the length of the bounding box. If smaller than the range of
+        # input particles, then raise error to remind me.
+        for axis in range(3):
+            length = lims[axis, 1] - lims[axis, 0]
+            if periodic[axis] and length <= 0.0:
+                raise ValueError("A periodic axis must have positive length")
+            if periodic[axis] and self.particle_num > 0:
+                coord = self.pos[:, axis]
+                span = float(coord.max() - coord.min())
+                scale = max(
+                    1.0, float(length), float(np.max(np.abs(coord)))
+                )
+                tol = 1.0e-9 * scale
+                if span > length + tol:
+                    raise ValueError(
+                        "Particles span {:.12g} along periodic axis {}, "
+                        "but the declared period is {:.12g}; pass the "
+                        "full period to `set_domain`, not its half-width."
+                        .format(span, axis, length)
+                    )
+
+        self._lims = lims
+        self._isPeriodic = periodic
+        self._hasPeriodic = bool(np.any(periodic))
         self._domain_init = True
 
     def get_CG_data(self,
@@ -834,6 +959,9 @@ class CG_mono_3D:
             \,\mathrm{d}s,
 
         and stress tensor :math:`\sigma = \sigma^{(k)} + \sigma^{(c)}`.
+
+        On periodic axes, each particle and contact end is summed over all
+        periodic images whose support overlaps the coarse-graining point.
         """
         if not self._domain_init:
             raise RuntimeError(
@@ -858,7 +986,6 @@ class CG_mono_3D:
         R_arr = np.ascontiguousarray(R_arr, dtype=np.double)
 
         V_w = self.get_CG_factors(w)
-        search_width = float(self._MAX_width) * float(w)
 
         rho, U, sigma = _compute_cg_batch(
             R_arr,
@@ -876,7 +1003,6 @@ class CG_mono_3D:
             self._isPeriodic,
             float(w),
             V_w,
-            search_width,
         )
 
         if single_point:
@@ -904,11 +1030,12 @@ class CG_mono_3D:
 
     @property
     def search_width_coef(self) -> float:
-        """Coefficient of the search radius.
+        """Legacy coefficient of the search radius.
 
-        The pre-filter radius is ``search_width_coef * w``.  It must be
-        larger than the Gaussian cut-off coefficient (3.0) to avoid missing
-        particles that contribute to the compact-support Gaussian.
+        It is retained for API compatibility and must remain larger than
+        the Gaussian cut-off coefficient (3.0).  Periodic images are now
+        enumerated from the exact compact support ``3*w``, so this setting
+        no longer controls correctness.
         """
         return self._MAX_width
 
