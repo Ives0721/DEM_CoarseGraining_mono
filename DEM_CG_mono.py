@@ -311,7 +311,8 @@ def _periodic_gaussian_weight(dRx: float, dRy: float, dRz: float,
     total = 0.0
 
     # Here, `x,y,z` are shifted for periodicity.
-    # If x direction is periodic, then `kx=1`. So `mx=[-1,0,1]`.
+    # If x direction is periodic and in a small box, 
+    # then `kx=1`. So `mx=[-1,0,1]`.
     # Otherwise, `kx=0` and `mx=[0]`.
     for mx in range(-kx, kx + 1):
         x = dRx + mx * Lx
